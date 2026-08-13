@@ -22,7 +22,7 @@ import (
 
 const (
 	defaultAddress = ":8080"
-	maxNews        = 36
+	maxNews        = 100
 )
 
 type News struct {

@@ -44,7 +44,7 @@ test("backend contains RSS persistence, cache and a non-silent fact guard", asyn
   assert.match(server, /verifyFacts/);
   assert.doesNotMatch(server, /guarded-template/);
   assert.match(server, /OPENROUTER_API_KEY/);
-  assert.match(server, /maxNews\s*=\s*36/);
+  assert.match(server, /maxNews\s*=\s*100/);
   assert.match(server, /Force\s+bool/);
   assert.match(server, /cached\.Provider == "openrouter"/);
 });
