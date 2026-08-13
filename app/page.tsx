@@ -61,6 +61,18 @@ function factFallback(news: News, mood: Mood): Rewrite {
   };
 }
 
+async function fetchJSON(url: string, init?: RequestInit, timeoutMs = 4_000) {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, { ...init, signal: controller.signal, cache: "no-store" });
+    if (!response.ok) throw new Error(`Request failed with ${response.status}`);
+    return response.json();
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
 export default function Home() {
   const [news, setNews] = useState<News[]>([]);
   const [mood, setMood] = useState<Mood>("neutral");
@@ -79,14 +91,17 @@ export default function Home() {
   useEffect(() => {
     const load = async () => {
       try {
-      const response = await fetch("http://localhost:8080/api/news", { cache: "no-store" });
-        if (!response.ok) throw new Error("API unavailable");
-        const data = await response.json();
+        const data = await fetchJSON("http://localhost:8080/api/news");
+        if (!Array.isArray(data.news)) throw new Error("API returned an invalid news payload");
         setNews(data.news);
       } catch {
-        const response = await fetch("/news.json");
-        const data = await response.json();
-        setNews(data);
+        try {
+          const data = await fetchJSON("/news.json");
+          if (!Array.isArray(data)) throw new Error("Snapshot returned an invalid payload");
+          setNews(data);
+        } catch {
+          setNotice("Не удалось загрузить ленту. Перезагрузите страницу или запустите Go API.");
+        }
       } finally {
         setIsLoading(false);
       }
@@ -109,9 +124,7 @@ export default function Home() {
     setIsRewriting(true);
     setNotice(null);
     try {
-      const response = await fetch(`http://localhost:8080/api/news/${selected.id}/rewrite`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mood }) });
-      if (!response.ok) throw new Error("AI service unavailable");
-      const result: Rewrite = await response.json();
+      const result: Rewrite = await fetchJSON(`http://localhost:8080/api/news/${selected.id}/rewrite`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mood }) }, 40_000);
       setRewrite(result);
       const updated = news.map((story) => story.id === selected.id ? { ...story, rewrites: { ...story.rewrites, [mood]: result } } : story);
       setNews(updated);
@@ -128,9 +141,8 @@ export default function Home() {
     setIsRefreshing(true);
     setNotice(null);
     try {
-      const response = await fetch("http://localhost:8080/api/refresh", { method: "POST" });
-      if (!response.ok) throw new Error("Refresh unavailable");
-      const data = await response.json();
+      const data = await fetchJSON("http://localhost:8080/api/refresh", { method: "POST" }, 25_000);
+      if (!Array.isArray(data.news)) throw new Error("API returned an invalid news payload");
       setNews(data.news);
       setNotice("Лента обновлена из RSS-источников.");
     } catch {
@@ -178,7 +190,7 @@ export default function Home() {
       <section className="news-section" id="news">
         <div className="news-toolbar"><div><p className="eyebrow">ЛЕНТА / 03</p><h2>Реальность, <em>без фильтра.</em></h2></div><div className="filters" aria-label="Фильтр категорий">{categories.map((category) => <button key={category} onClick={() => setActiveCategory(category)} className={category === activeCategory ? "filter active" : "filter"}>{category}</button>)}</div></div>
         {notice && <p className="notice" role="status">{notice}</p>}
-        {isLoading ? <div className="loading-grid"><span /><span /><span /></div> : <div className="news-grid">
+        {isLoading ? <div className="loading-grid"><span /><span /><span /></div> : filteredNews.length === 0 ? <div className="empty-state"><strong>Лента пока пуста</strong><p>Попробуйте обновить страницу или запустить Go API на порту 8080.</p></div> : <div className="news-grid">
           {filteredNews.map((story, index) => <article className={`news-card card-${index % 6}`} key={story.id}>
             <div className="card-top"><span className="source-badge">{story.source}</span><span className="card-index">0{index + 1}</span></div>
             <div className="card-copy"><p className="card-category">{story.category} · {formatDate(story.publishedAt)}</p><h3>{story.title}</h3><p>{story.original}</p></div>

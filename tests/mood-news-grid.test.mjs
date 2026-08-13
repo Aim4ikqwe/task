@@ -29,6 +29,8 @@ test("interface exposes every required mood and source comparison", async () => 
   assert.match(page, /В НОВОМ НАСТРОЕНИИ/);
   assert.match(page, /ОТКРЫТЬ ОРИГИНАЛ/);
   assert.match(page, /ПРОВЕРКА ФАКТОВ/);
+  assert.match(page, /AbortController/);
+  assert.match(page, /Лента пока пуста/);
 });
 
 test("backend contains RSS persistence, cache and a non-silent fact guard", async () => {
