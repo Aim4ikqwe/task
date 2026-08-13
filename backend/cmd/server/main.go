@@ -79,7 +79,7 @@ type feed struct {
 }
 
 var feeds = []feed{
-	{Name: "BBC News", URL: "https://feeds.bbci.co.uk/news/world/rss.xml"},
+	{Name: "ТАСС", URL: "https://tass.ru/rss/v2.xml"},
 	{Name: "Lenta.ru", URL: "https://lenta.ru/rss/news"},
 	{Name: "РИА Новости", URL: "https://ria.ru/export/rss2/archive/index.xml"},
 }

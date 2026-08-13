@@ -36,7 +36,7 @@ test("interface exposes every required mood and source comparison", async () => 
 test("backend contains RSS persistence, cache and a non-silent fact guard", async () => {
   const server = await readFile(new URL("backend/cmd/server/main.go", root), "utf8");
 
-  assert.match(server, /feeds\.bbci\.co\.uk/);
+  assert.match(server, /tass\.ru\/rss\/v2\.xml/);
   assert.match(server, /data\/news\.json/);
   assert.match(server, /Rewrites/);
   assert.match(server, /verifyFacts/);
