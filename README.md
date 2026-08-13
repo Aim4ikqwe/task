@@ -96,6 +96,8 @@ go run ./cmd/server import
 Выполнены:
 
 ```bash
+npm run lint
+npm test
 npm run build
 cd backend && go vet ./... && go test ./...
 ```
