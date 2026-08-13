@@ -85,6 +85,9 @@ var feeds = []feed{
 }
 
 func main() {
+	if err := loadDotEnv(".env"); err != nil {
+		log.Printf("load .env: %v", err)
+	}
 	dataPath := env("MOOD_NEWS_DATA", "data/news.json")
 	store := &Store{path: dataPath}
 	if err := store.load(); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -414,6 +417,41 @@ func env(name, fallback string) string {
 	}
 	return fallback
 }
+
+// loadDotEnv reads a small, dependency-free .env file for local development.
+// Existing process variables win, so production configuration is never
+// accidentally overwritten by a file next to the binary.
+func loadDotEnv(path string) error {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for lineNumber, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if !ok || key == "" {
+			return fmt.Errorf("%s:%d: expected KEY=VALUE", path, lineNumber+1)
+		}
+		if len(value) >= 2 && ((value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'')) {
+			value = value[1 : len(value)-1]
+		}
+		if os.Getenv(key) == "" {
+			if err := os.Setenv(key, value); err != nil {
+				return fmt.Errorf("%s:%d: %w", path, lineNumber+1, err)
+			}
+		}
+	}
+	return nil
+}
+
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)

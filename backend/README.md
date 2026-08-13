@@ -9,7 +9,7 @@ go run ./cmd/server import
 go run ./cmd/server
 ```
 
-The import writes `data/news.json`. Configure an OpenRouter key by copying `.env.example` to `.env` and exporting the values in your shell before starting the server.
+The import writes `data/news.json`. Configure an OpenRouter key by copying `.env.example` to `.env`, then replace the empty value there. The server reads this local file automatically at startup; `.env` is ignored by Git.
 
 ## Endpoints
 
