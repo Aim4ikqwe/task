@@ -19,7 +19,22 @@
     "feedUrl": "https://tass.ru/rss/v2.xml",
     "publishedAt": "2026-08-13T19:09:35Z",
     "category": "Военная операция на Украине",
-    "rewrites": {}
+    "rewrites": {
+      "ironic": {
+        "text": "Операторы дронов умудрились попасть по установленному в Краматорске флагу Украины. Он был установлен в парке \"Юбилейный\".",
+        "mood": "ironic",
+        "provider": "openrouter",
+        "createdAt": "2026-08-13T19:30:26Z",
+        "factCheck": {
+          "passed": true,
+          "protected": [
+            "\"Юбилейный\""
+          ],
+          "missing": [],
+          "explanation": "Сверка пройдена: 1 защищённых фрагментов найдены в версии."
+        }
+      }
+    }
   },
   {
     "id": "2b8573504f8b",
@@ -52,7 +67,20 @@
     "feedUrl": "https://tass.ru/rss/v2.xml",
     "publishedAt": "2026-08-13T18:50:36Z",
     "category": "Происшествия",
-    "rewrites": {}
+    "rewrites": {
+      "ironic": {
+        "text": "В Запорожье произошел взрыв, а в Запорожской области объявили воздушную тревогу. Конечно, всё это звучит как очередной эпизод в бесконечной опере.",
+        "mood": "ironic",
+        "provider": "openrouter",
+        "createdAt": "2026-08-13T19:21:03Z",
+        "factCheck": {
+          "passed": true,
+          "protected": [],
+          "missing": [],
+          "explanation": "Сверка пройдена: 0 защищённых фрагментов найдены в версии."
+        }
+      }
+    }
   },
   {
     "id": "58a8ba5694dc",

@@ -33,6 +33,7 @@ test("interface exposes every required mood and source comparison", async () => 
   assert.match(page, /Лента пока пуста/);
   assert.match(page, /ПОКАЗАТЬ ЕЩЁ/);
   assert.match(page, /СГЕНЕРИРОВАТЬ AI-ВЕРСИЮ/);
+  assert.match(page, /friendlyAIError/);
 });
 
 test("backend contains RSS persistence, cache and a non-silent fact guard", async () => {
@@ -47,4 +48,8 @@ test("backend contains RSS persistence, cache and a non-silent fact guard", asyn
   assert.match(server, /maxNews\s*=\s*100/);
   assert.match(server, /Force\s+bool/);
   assert.match(server, /cached\.Provider == "openrouter"/);
+  assert.match(server, /nvidia\/nemotron-3\.5-lightning:free/);
+  assert.match(server, /openai\/gpt-oss-20b:free/);
+  assert.match(server, /isUsableRussianRewrite/);
+  assert.match(server, /news\.Title \+ " " \+ news\.Original/);
 });

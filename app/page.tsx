@@ -56,6 +56,23 @@ async function fetchJSON(url: string, init?: RequestInit, timeoutMs = 4_000) {
   }
 }
 
+function friendlyAIError(error: unknown) {
+  const message = error instanceof Error ? error.message : "";
+  if (message === "Failed to fetch" || message.includes("NetworkError") || message.includes("aborted")) {
+    return "Не удаётся связаться с Go API. Проверьте, что сервер запущен на http://localhost:8080, и попробуйте ещё раз.";
+  }
+  if (message.includes("OPENROUTER_API_KEY")) {
+    return "В backend/.env не найден OPENROUTER_API_KEY. Добавьте ключ и перезапустите Go API.";
+  }
+  if (message.includes("fact check")) {
+    return "AI-ответ пропустил имя, число или место из исходной новости. Текст не показан — попробуйте сгенерировать ещё раз.";
+  }
+  if (message.includes("AI generation did not complete") || message.includes("empty completion")) {
+    return "Бесплатные AI-модели временно не дали ответ. Приложение попробовало резервные модели — повторите запрос через несколько секунд.";
+  }
+  return message || "Не удалось создать AI-версию. Попробуйте ещё раз.";
+}
+
 export default function Home() {
   const [news, setNews] = useState<News[]>([]);
   const [mood, setMood] = useState<Mood>("neutral");
@@ -135,7 +152,7 @@ export default function Home() {
       setSelected(updated.find((story) => story.id === selected.id) ?? selected);
     } catch (error) {
       setRewrite(null);
-      setRewriteError(error instanceof Error ? error.message : "Не удалось создать AI-версию.");
+      setRewriteError(friendlyAIError(error));
     } finally {
       setIsRewriting(false);
     }

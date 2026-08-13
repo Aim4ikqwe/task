@@ -247,7 +247,7 @@ func (s *Store) rewrite(ctx context.Context, id, mood string, force bool) (Rewri
 		}
 	}
 	if index >= 0 {
-		if cached, ok := s.news[index].Rewrites[mood]; ok && cached.Provider == "openrouter" && cached.FactCheck.Passed && !force {
+		if cached, ok := s.news[index].Rewrites[mood]; ok && cached.Provider == "openrouter" && cached.FactCheck.Passed && isUsableRussianRewrite(cached.Text) && !force {
 			s.mu.RUnlock()
 			return cached, nil
 		}
@@ -282,23 +282,53 @@ func rewriteWithProvider(ctx context.Context, news News, mood string) (string, s
 	if key == "" {
 		return "", "", errors.New("OPENROUTER_API_KEY is not configured")
 	}
-	prompt := fmt.Sprintf(`Ты редактируешь тон короткого новостного фрагмента на русском языке. Перепиши текст так, чтобы он звучал в настроении «%s», но не меняй и не опускай ни один факт. Сохрани дословно все имена, даты, числа, места и прямые цитаты. Не добавляй комментарий о своей работе. Верни только 1–3 предложения на русском.\nЗАГОЛОВОК: %s\nИСХОДНЫЙ ФРАГМЕНТ: %s`, mood, news.Title, news.Original)
-	payload := map[string]any{"model": env("OPENROUTER_MODEL", "openrouter/free"), "messages": []map[string]string{{"role": "system", "content": "You are a fact-preserving news editor."}, {"role": "user", "content": prompt}}, "temperature": 0.35}
-	body, _ := json.Marshal(payload)
+	sourceText := fmt.Sprintf("%s. %s", news.Title, news.Original)
+	protectedFacts := extractFacts(news.Title + " " + news.Original)
+	prompt := fmt.Sprintf(`Ты редактируешь тон короткой новости на русском языке. Перепиши текст так, чтобы он звучал в настроении «%s», но не меняй и не опускай ни один факт. Обязательно дословно включи защищённые фрагменты: %s. Не делай предположений, не добавляй причин, последствий, оценок или новых действий. Не добавляй комментарий о своей работе. Верни только 1–3 предложения на русском.\nИСХОДНАЯ НОВОСТЬ: %s`, mood, strings.Join(protectedFacts, "; "), sourceText)
+	models := uniqueModels(env("OPENROUTER_MODEL", "openrouter/free"), "openrouter/free", "nvidia/nemotron-3.5-lightning:free", "openai/gpt-oss-20b:free")
+	var lastErr error
+	for _, model := range models {
+		text, err := completeWithOpenRouter(ctx, key, model, prompt)
+		if err == nil {
+			return text, "openrouter", nil
+		}
+		lastErr = err
+		log.Printf("AI model %s failed: %v", model, err)
+	}
+	return "", "", fmt.Errorf("AI generation did not complete after %d attempts: %w", len(models), lastErr)
+}
+
+func completeWithOpenRouter(ctx context.Context, key, model, prompt string) (string, error) {
+	payload := map[string]any{
+		"model": model,
+		"messages": []map[string]string{
+			{"role": "system", "content": "You are a fact-preserving Russian news editor."},
+			{"role": "user", "content": prompt},
+		},
+		"temperature": 0.35,
+		"max_tokens":  220,
+		"reasoning":   map[string]bool{"exclude": true},
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://openrouter.ai/api/v1/chat/completions", strings.NewReader(string(body)))
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("HTTP-Referer", "http://localhost:3000")
+	req.Header.Set("X-Title", "Mood News Grid")
 	resp, err := (&http.Client{Timeout: 35 * time.Second}).Do(req)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
 		message, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return "", "", fmt.Errorf("AI provider returned %s: %s", resp.Status, strings.TrimSpace(string(message)))
+		return "", fmt.Errorf("provider returned %s: %s", resp.Status, strings.TrimSpace(string(message)))
 	}
 	var decoded struct {
 		Choices []struct {
@@ -307,17 +337,59 @@ func rewriteWithProvider(ctx context.Context, news News, mood string) (string, s
 			} `json:"message"`
 		} `json:"choices"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil || len(decoded.Choices) == 0 {
-		return "", "", errors.New("empty AI response")
+	if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil {
+		return "", fmt.Errorf("decode provider response: %w", err)
 	}
-	return strings.TrimSpace(decoded.Choices[0].Message.Content), "openrouter", nil
+	if len(decoded.Choices) == 0 || strings.TrimSpace(decoded.Choices[0].Message.Content) == "" {
+		return "", errors.New("provider returned an empty completion")
+	}
+	text := strings.TrimSpace(decoded.Choices[0].Message.Content)
+	if !isUsableRussianRewrite(text) {
+		return "", errors.New("provider returned reasoning or a non-Russian completion")
+	}
+	return text, nil
+}
+
+func isUsableRussianRewrite(text string) bool {
+	if len([]rune(text)) < 12 || len([]rune(text)) > 900 {
+		return false
+	}
+	lower := strings.ToLower(text)
+	for _, marker := range []string{"thinking process", "analysis:", "step-by-step", "analyze user request", "вот ход рассуждений", "ход рассуждений", "анализ запроса", "судя по всему", "по-видимому", "вероятно", "видимо", "кажется"} {
+		if strings.Contains(lower, marker) {
+			return false
+		}
+	}
+	cyrillic, latin := 0, 0
+	for _, char := range text {
+		switch {
+		case char >= 'А' && char <= 'я', char == 'Ё', char == 'ё':
+			cyrillic++
+		case char >= 'A' && char <= 'Z', char >= 'a' && char <= 'z':
+			latin++
+		}
+	}
+	return cyrillic >= 12 && latin <= cyrillic/2
+}
+
+func uniqueModels(models ...string) []string {
+	seen := map[string]bool{}
+	result := make([]string, 0, len(models))
+	for _, model := range models {
+		model = strings.TrimSpace(model)
+		if model != "" && !seen[model] {
+			seen[model] = true
+			result = append(result, model)
+		}
+	}
+	return result
 }
 
 func verifyFacts(news News, rewritten string) FactCheck {
 	// The UI presents the original title separately. The model rewrites only the
 	// RSS excerpt, so checking the excerpt avoids treating an unchanged heading
 	// as missing from its body copy.
-	protected := extractFacts(news.Original)
+	protected := extractFacts(news.Title + " " + news.Original)
 	normalized := normalize(rewritten)
 	missing := []string{}
 	for _, fact := range protected {
