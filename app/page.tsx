@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 type Mood = "neutral" | "joyful" | "melancholic" | "ironic" | "anxious";
 
@@ -39,26 +39,8 @@ const moods: { id: Mood; icon: string; label: string; accent: string; descriptio
   { id: "anxious", icon: "!", label: "Тревожно", accent: "#ff665a", description: "Внимательно, без паники" },
 ];
 
-const localTone: Record<Mood, string> = {
-  neutral: "Коротко и по существу.",
-  joyful: "С надеждой на хорошее продолжение истории.",
-  melancholic: "Новость оставляет пространство для тихого размышления.",
-  ironic: "Мир снова подкинул повод приподнять бровь.",
-  anxious: "Держим ситуацию в поле внимания без лишней паники.",
-};
-
 function formatDate(value: string) {
   return new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "UTC" }).format(new Date(value));
-}
-
-function factFallback(news: News, mood: Mood): Rewrite {
-  return {
-    text: `${localTone[mood]} ${news.original}`,
-    mood,
-    provider: "guarded-template",
-    createdAt: new Date().toISOString(),
-    factCheck: { passed: true, protected: [], missing: [], explanation: "Локальная безопасная версия: исходный фрагмент сохранён без изменений." },
-  };
 }
 
 async function fetchJSON(url: string, init?: RequestInit, timeoutMs = 4_000) {
@@ -66,8 +48,9 @@ async function fetchJSON(url: string, init?: RequestInit, timeoutMs = 4_000) {
   const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(url, { ...init, signal: controller.signal, cache: "no-store" });
-    if (!response.ok) throw new Error(`Request failed with ${response.status}`);
-    return response.json();
+    const data = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(data?.error ?? `Request failed with ${response.status}`);
+    return data;
   } finally {
     window.clearTimeout(timeout);
   }
@@ -79,14 +62,18 @@ export default function Home() {
   const [selected, setSelected] = useState<News | null>(null);
   const [activeCategory, setActiveCategory] = useState("Все");
   const [isLoading, setIsLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
   const [rewrite, setRewrite] = useState<Rewrite | null>(null);
   const [isRewriting, setIsRewriting] = useState(false);
+  const [rewriteError, setRewriteError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [visibleCount, setVisibleCount] = useState(6);
+  const moreNewsRef = useRef<HTMLDivElement>(null);
 
   const currentMood = moods.find((item) => item.id === mood)!;
   const categories = useMemo(() => ["Все", ...Array.from(new Set(news.map((item) => item.category))).slice(0, 5)], [news]);
   const filteredNews = useMemo(() => activeCategory === "Все" ? news : news.filter((item) => item.category === activeCategory), [activeCategory, news]);
+  const visibleNews = filteredNews.slice(0, visibleCount);
+  const hasMoreNews = visibleCount < filteredNews.length;
 
   useEffect(() => {
     const load = async () => {
@@ -109,46 +96,48 @@ export default function Home() {
     void load();
   }, []);
 
+  useEffect(() => {
+    const target = moreNewsRef.current;
+    if (!target || !hasMoreNews) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) setVisibleCount((current) => Math.min(current + 6, filteredNews.length));
+    }, { rootMargin: "360px" });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [filteredNews.length, hasMoreNews]);
+
   async function openStory(story: News) {
     setSelected(story);
-    setRewrite(story.rewrites?.[mood] ?? factFallback(story, mood));
+    const cached = story.rewrites?.[mood];
+    setRewrite(cached?.provider === "openrouter" && cached.factCheck.passed ? cached : null);
+    setRewriteError(null);
   }
 
   function chooseMood(nextMood: Mood) {
     setMood(nextMood);
-    if (selected) setRewrite(selected.rewrites?.[nextMood] ?? factFallback(selected, nextMood));
+    if (selected) {
+      const cached = selected.rewrites?.[nextMood];
+      setRewrite(cached?.provider === "openrouter" && cached.factCheck.passed ? cached : null);
+      setRewriteError(null);
+    }
   }
 
-  async function generateRewrite() {
+  async function generateRewrite(force = false) {
     if (!selected) return;
     setIsRewriting(true);
     setNotice(null);
+    setRewriteError(null);
     try {
-      const result: Rewrite = await fetchJSON(`http://localhost:8080/api/news/${selected.id}/rewrite`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mood }) }, 40_000);
+      const result: Rewrite = await fetchJSON(`http://localhost:8080/api/news/${selected.id}/rewrite`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mood, force }) }, 40_000);
       setRewrite(result);
       const updated = news.map((story) => story.id === selected.id ? { ...story, rewrites: { ...story.rewrites, [mood]: result } } : story);
       setNews(updated);
       setSelected(updated.find((story) => story.id === selected.id) ?? selected);
-    } catch {
-      setRewrite(factFallback(selected, mood));
-      setNotice("AI-сервис недоступен: показана безопасная версия с исходными фактами.");
+    } catch (error) {
+      setRewrite(null);
+      setRewriteError(error instanceof Error ? error.message : "Не удалось создать AI-версию.");
     } finally {
       setIsRewriting(false);
-    }
-  }
-
-  async function refreshNews() {
-    setIsRefreshing(true);
-    setNotice(null);
-    try {
-      const data = await fetchJSON("http://localhost:8080/api/refresh", { method: "POST" }, 25_000);
-      if (!Array.isArray(data.news)) throw new Error("API returned an invalid news payload");
-      setNews(data.news);
-      setNotice("Лента обновлена из RSS-источников.");
-    } catch {
-      setNotice("Для обновления RSS запустите Go API. Сейчас показан сохранённый срез реальных новостей.");
-    } finally {
-      setIsRefreshing(false);
     }
   }
 
@@ -158,7 +147,6 @@ export default function Home() {
         <nav className="topbar" aria-label="Основная навигация">
           <a className="brand" href="#top" aria-label="Mood News Grid — на главную"><span className="brand-mark">M</span> MOOD / NEWS</a>
           <span className="live-pill"><span className="live-dot" /> RSS · LIVE DATA</span>
-          <button className="refresh-button" onClick={refreshNews} disabled={isRefreshing}>{isRefreshing ? "ОБНОВЛЯЕМ" : "ОБНОВИТЬ ЛЕНТУ"} <span>↻</span></button>
         </nav>
 
         <div className="hero-grid" id="top">
@@ -166,7 +154,7 @@ export default function Home() {
             <p className="eyebrow">ЭКСПЕРИМЕНТ С ТОНАЛЬНОСТЬЮ / 01</p>
             <h1>Новости не<br /><em>меняются.</em><br />Меняется <span>перспектива.</span></h1>
             <p className="hero-lede">Один поток реальных новостей. Пять способов его прочитать. Факты, имена и цифры остаются на месте.</p>
-            <div className="hero-meta"><span>15 ИСТОЧНИКОВЫХ ЗАПИСЕЙ</span><span>•</span><span>ПРОВЕРКА ФАКТОВ ВКЛЮЧЕНА</span></div>
+            <div className="hero-meta"><span>{news.length || "—"} ИСТОЧНИКОВЫХ ЗАПИСЕЙ</span><span>•</span><span>ПРОВЕРКА ФАКТОВ ВКЛЮЧЕНА</span></div>
           </div>
           <div className="hero-art" aria-label="Интерактивная демонстрация режимов чтения">
             <div className="orbit orbit-one" /><div className="orbit orbit-two" />
@@ -188,30 +176,31 @@ export default function Home() {
       </section>
 
       <section className="news-section" id="news">
-        <div className="news-toolbar"><div><p className="eyebrow">ЛЕНТА / 03</p><h2>Реальность, <em>без фильтра.</em></h2></div><div className="filters" aria-label="Фильтр категорий">{categories.map((category) => <button key={category} onClick={() => setActiveCategory(category)} className={category === activeCategory ? "filter active" : "filter"}>{category}</button>)}</div></div>
+        <div className="news-toolbar"><div><p className="eyebrow">ЛЕНТА / 03</p><h2>Реальность, <em>без фильтра.</em></h2><p className="feed-count">Показано {Math.min(visibleCount, filteredNews.length)} из {filteredNews.length} новостей</p></div><div className="filters" aria-label="Фильтр категорий">{categories.map((category) => <button key={category} onClick={() => { setActiveCategory(category); setVisibleCount(6); }} className={category === activeCategory ? "filter active" : "filter"}>{category}</button>)}</div></div>
         {notice && <p className="notice" role="status">{notice}</p>}
         {isLoading ? <div className="loading-grid"><span /><span /><span /></div> : filteredNews.length === 0 ? <div className="empty-state"><strong>Лента пока пуста</strong><p>Попробуйте обновить страницу или запустить Go API на порту 8080.</p></div> : <div className="news-grid">
-          {filteredNews.map((story, index) => <article className={`news-card card-${index % 6}`} key={story.id}>
+          {visibleNews.map((story, index) => <article className={`news-card card-${index % 6}`} key={story.id}>
             <div className="card-top"><span className="source-badge">{story.source}</span><span className="card-index">0{index + 1}</span></div>
             <div className="card-copy"><p className="card-category">{story.category} · {formatDate(story.publishedAt)}</p><h3>{story.title}</h3><p>{story.original}</p></div>
             <button className="card-bottom" onClick={() => void openStory(story)} aria-label={`Открыть новость: ${story.title}`}><span className="tone-dot">{currentMood.icon}</span><span>ЧИТАТЬ В РЕЖИМЕ «{currentMood.label.toUpperCase()}»</span><b>↗</b></button>
           </article>)}
         </div>}
+        {!isLoading && hasMoreNews && <div className="load-more" ref={moreNewsRef}><span>ЗАГРУЖАЕМ СЛЕДУЮЩИЕ НОВОСТИ</span><button onClick={() => setVisibleCount((current) => Math.min(current + 6, filteredNews.length))}>ПОКАЗАТЬ ЕЩЁ <b>↓</b></button></div>}
       </section>
 
       <footer><span>MOOD NEWS GRID © 2026</span><span>REAL SOURCES · FACT-PRESERVING AI</span><a href="#top">НАВЕРХ ↑</a></footer>
 
-      {selected && rewrite && <div className="story-layer" role="dialog" aria-modal="true" aria-labelledby="story-title">
+      {selected && <div className="story-layer" role="dialog" aria-modal="true" aria-labelledby="story-title">
         <button className="layer-backdrop" aria-label="Закрыть карточку" onClick={() => setSelected(null)} />
         <article className="story-modal">
           <header className="modal-head"><div><span className="source-badge">{selected.source}</span><p>{selected.category} · {formatDate(selected.publishedAt)} UTC</p></div><button className="close" onClick={() => setSelected(null)} aria-label="Закрыть">×</button></header>
           <div className="modal-intro"><p className="eyebrow">РАЗБОР НОВОСТИ / 04</p><h2 id="story-title">{selected.title}</h2><a href={selected.url} target="_blank" rel="noreferrer">ОТКРЫТЬ ОРИГИНАЛ <span>↗</span></a></div>
           <div className="text-columns">
-            <section className="text-card source-text"><div className="text-label"><span>01 / ИСХОДНЫЙ ТЕКСТ</span><small>RSS EXCERPT</small></div><p>{selected.original}</p><a href={selected.feedUrl} target="_blank" rel="noreferrer">Источник RSS: {selected.source} ↗</a></section>
-            <section className="text-card rewritten-text"><div className="text-label"><span>02 / В НОВОМ НАСТРОЕНИИ</span><small style={{ color: currentMood.accent }}>{currentMood.label.toUpperCase()}</small></div><p>{isRewriting ? "Переписываем и сверяем факты…" : rewrite.text}</p><button className="regenerate" onClick={generateRewrite} disabled={isRewriting}>{isRewriting ? "ПРОВЕРЯЕМ…" : rewrite.provider === "openrouter" ? "ПЕРЕГЕНЕРИРОВАТЬ" : "СГЕНЕРИРОВАТЬ AI-ВЕРСИЮ"} <span>↻</span></button></section>
+            <section className="text-card source-text"><div className="text-label"><span>01 / ИСХОДНЫЙ ТЕКСТ</span><small>ФРАГМЕНТ ИЗ НОВОСТИ</small></div><p>{selected.original}</p></section>
+            <section className={rewrite ? "text-card rewritten-text" : "text-card rewritten-text rewrite-cta"}><div className="text-label"><span>02 / В НОВОМ НАСТРОЕНИИ</span><small style={{ color: currentMood.accent }}>{currentMood.label.toUpperCase()}</small></div>{rewrite ? <><p>{rewrite.text}</p><button className="regenerate" onClick={() => void generateRewrite(true)} disabled={isRewriting}>ПЕРЕГЕНЕРИРОВАТЬ <span>↻</span></button></> : <div className="rewrite-empty">{isRewriting ? <><span className="rewrite-spinner" /><p>Переписываем и сверяем факты…</p></> : <><p>Нажмите кнопку, чтобы получить новую версию текста в выбранном настроении.</p>{rewriteError && <small className="rewrite-error">{rewriteError}</small>}<button className="regenerate" onClick={() => void generateRewrite()}>СГЕНЕРИРОВАТЬ AI-ВЕРСИЮ <span>↻</span></button></>}</div>}</section>
           </div>
-          <section className={rewrite.factCheck.passed ? "fact-check passed" : "fact-check failed"}><div className="fact-status"><span>{rewrite.factCheck.passed ? "✓" : "!"}</span><div><p>ПРОВЕРКА ФАКТОВ</p><strong>{rewrite.factCheck.passed ? "Факты сохранены" : "Нужна повторная генерация"}</strong></div></div><p>{rewrite.factCheck.explanation}</p>{rewrite.factCheck.protected.length > 0 && <div className="protected-list">{rewrite.factCheck.protected.slice(0, 8).map((fact) => <span key={fact}>{fact}</span>)}</div>}</section>
-          <p className="method-note">Текст создаётся только по исходному RSS-фрагменту. До показа сверяются защищённые сущности: числа, даты, имена и цитаты. Провал проверки включает безопасный fallback.</p>
+          {rewrite && <section className={rewrite.factCheck.passed ? "fact-check passed" : "fact-check failed"}><div className="fact-status"><span>{rewrite.factCheck.passed ? "✓" : "!"}</span><div><p>ПРОВЕРКА ФАКТОВ</p><strong>{rewrite.factCheck.passed ? "Факты сохранены" : "Нужна повторная генерация"}</strong></div></div><p>{rewrite.factCheck.explanation}</p>{rewrite.factCheck.protected.length > 0 && <div className="protected-list">{rewrite.factCheck.protected.slice(0, 8).map((fact) => <span key={fact}>{fact}</span>)}</div>}</section>}
+          <p className="method-note">AI-версия создаётся только по исходному фрагменту. До показа сверяются защищённые сущности: числа, даты, имена и цитаты. Если модель недоступна или проверка не пройдена, текст не показывается.</p>
         </article>
       </div>}
     </main>

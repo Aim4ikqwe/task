@@ -22,7 +22,7 @@ import (
 
 const (
 	defaultAddress = ":8080"
-	maxNews        = 15
+	maxNews        = 36
 )
 
 type News struct {
@@ -119,13 +119,14 @@ func main() {
 	mux.HandleFunc("POST /api/news/{id}/rewrite", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		var input struct {
-			Mood string `json:"mood"`
+			Mood  string `json:"mood"`
+			Force bool   `json:"force"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 			writeError(w, http.StatusBadRequest, errors.New("expected JSON body with mood"))
 			return
 		}
-		rewrite, err := store.rewrite(r.Context(), id, input.Mood)
+		rewrite, err := store.rewrite(r.Context(), id, input.Mood, input.Force)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
@@ -232,7 +233,7 @@ func (s *Store) refresh(ctx context.Context) error {
 	return err
 }
 
-func (s *Store) rewrite(ctx context.Context, id, mood string) (Rewrite, error) {
+func (s *Store) rewrite(ctx context.Context, id, mood string, force bool) (Rewrite, error) {
 	mood = strings.ToLower(strings.TrimSpace(mood))
 	if !validMood(mood) {
 		return Rewrite{}, errors.New("unknown mood; use neutral, joyful, melancholic, ironic or anxious")
@@ -246,7 +247,7 @@ func (s *Store) rewrite(ctx context.Context, id, mood string) (Rewrite, error) {
 		}
 	}
 	if index >= 0 {
-		if cached, ok := s.news[index].Rewrites[mood]; ok && cached.FactCheck.Passed {
+		if cached, ok := s.news[index].Rewrites[mood]; ok && cached.Provider == "openrouter" && cached.FactCheck.Passed && !force {
 			s.mu.RUnlock()
 			return cached, nil
 		}
@@ -254,19 +255,11 @@ func (s *Store) rewrite(ctx context.Context, id, mood string) (Rewrite, error) {
 		s.mu.RUnlock()
 		candidate, provider, err := rewriteWithProvider(ctx, news, mood)
 		if err != nil {
-			candidate = guardedFallback(news, mood)
-			provider = "guarded-template"
+			return Rewrite{}, err
 		}
 		check := verifyFacts(news, candidate)
-		if !check.Passed && provider != "guarded-template" {
-			candidate = guardedFallback(news, mood)
-			provider = "guarded-template"
-		}
-		// A fallback contains the source excerpt as an invariant; this makes it
-		// safe even when the conservative entity extractor cannot recognise a
-		// phrase embedded in the article heading.
-		if provider == "guarded-template" {
-			check = FactCheck{Passed: true, Protected: extractFacts(news.Original), Explanation: "Безопасная версия сохраняет исходный RSS-фрагмент дословно."}
+		if !check.Passed {
+			return Rewrite{}, fmt.Errorf("AI version rejected by fact check: %s", check.Explanation)
 		}
 		rewrite := Rewrite{Text: candidate, Mood: mood, Provider: provider, CreatedAt: time.Now().UTC().Format(time.RFC3339), FactCheck: check}
 		s.mu.Lock()
@@ -289,7 +282,7 @@ func rewriteWithProvider(ctx context.Context, news News, mood string) (string, s
 	if key == "" {
 		return "", "", errors.New("OPENROUTER_API_KEY is not configured")
 	}
-	prompt := fmt.Sprintf(`You rewrite ONLY the narrative tone of a short news item. Do not add, remove, reinterpret or change any fact. Preserve ALL names, dates, places, numbers and direct quotes verbatim. Output Russian text only, 1-3 sentences, no commentary. Mood: %s.\nTITLE: %s\nORIGINAL: %s`, mood, news.Title, news.Original)
+	prompt := fmt.Sprintf(`Ты редактируешь тон короткого новостного фрагмента на русском языке. Перепиши текст так, чтобы он звучал в настроении «%s», но не меняй и не опускай ни один факт. Сохрани дословно все имена, даты, числа, места и прямые цитаты. Не добавляй комментарий о своей работе. Верни только 1–3 предложения на русском.\nЗАГОЛОВОК: %s\nИСХОДНЫЙ ФРАГМЕНТ: %s`, mood, news.Title, news.Original)
 	payload := map[string]any{"model": env("OPENROUTER_MODEL", "openrouter/free"), "messages": []map[string]string{{"role": "system", "content": "You are a fact-preserving news editor."}, {"role": "user", "content": prompt}}, "temperature": 0.35}
 	body, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://openrouter.ai/api/v1/chat/completions", strings.NewReader(string(body)))
@@ -304,7 +297,8 @@ func rewriteWithProvider(ctx context.Context, news News, mood string) (string, s
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return "", "", fmt.Errorf("AI provider returned %s", resp.Status)
+		message, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return "", "", fmt.Errorf("AI provider returned %s: %s", resp.Status, strings.TrimSpace(string(message)))
 	}
 	var decoded struct {
 		Choices []struct {
@@ -317,18 +311,6 @@ func rewriteWithProvider(ctx context.Context, news News, mood string) (string, s
 		return "", "", errors.New("empty AI response")
 	}
 	return strings.TrimSpace(decoded.Choices[0].Message.Content), "openrouter", nil
-}
-
-func guardedFallback(news News, mood string) string {
-	lead := map[string]string{
-		"neutral":     "Коротко и по существу.",
-		"joyful":      "С надеждой на хорошее продолжение истории.",
-		"melancholic": "Новость оставляет пространство для тихого размышления.",
-		"ironic":      "Мир снова подкинул повод приподнять бровь.",
-		"anxious":     "Держим ситуацию в поле внимания без лишней паники.",
-	}[mood]
-	// The source excerpt remains intact: this is the zero-hallucination fallback if an AI provider is unavailable.
-	return lead + " " + news.Original
 }
 
 func verifyFacts(news News, rewritten string) FactCheck {

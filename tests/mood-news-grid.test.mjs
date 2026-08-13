@@ -31,6 +31,8 @@ test("interface exposes every required mood and source comparison", async () => 
   assert.match(page, /ПРОВЕРКА ФАКТОВ/);
   assert.match(page, /AbortController/);
   assert.match(page, /Лента пока пуста/);
+  assert.match(page, /ПОКАЗАТЬ ЕЩЁ/);
+  assert.match(page, /СГЕНЕРИРОВАТЬ AI-ВЕРСИЮ/);
 });
 
 test("backend contains RSS persistence, cache and a non-silent fact guard", async () => {
@@ -40,6 +42,9 @@ test("backend contains RSS persistence, cache and a non-silent fact guard", asyn
   assert.match(server, /data\/news\.json/);
   assert.match(server, /Rewrites/);
   assert.match(server, /verifyFacts/);
-  assert.match(server, /guarded-template/);
+  assert.doesNotMatch(server, /guarded-template/);
   assert.match(server, /OPENROUTER_API_KEY/);
+  assert.match(server, /maxNews\s*=\s*36/);
+  assert.match(server, /Force\s+bool/);
+  assert.match(server, /cached\.Provider == "openrouter"/);
 });
