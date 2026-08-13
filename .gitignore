@@ -42,3 +42,4 @@ yarn-error.log*
 # local package diagnostics and Go development output
 /.tmp-pack/
 /backend/server.exe
+/backend/server.exe~
