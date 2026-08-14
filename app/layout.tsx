@@ -22,7 +22,13 @@ export const metadata: Metadata = {
   openGraph: {
     title: "Mood News Grid",
     description: "Реальные новости в разных эмоциональных режимах с проверкой сохранности фактов.",
-    images: ["/og.png"],
+    images: ["/desktop%20screen%201.png"],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Mood News Grid",
+    description: "Реальные новости в разных эмоциональных режимах с проверкой сохранности фактов.",
+    images: ["/desktop%20screen%201.png"],
   },
 };
 

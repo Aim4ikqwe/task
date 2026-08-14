@@ -39,6 +39,8 @@ const moods: { id: Mood; icon: string; label: string; accent: string; descriptio
   { id: "anxious", icon: "!", label: "Тревожно", accent: "#ff665a", description: "Внимательно, без паники" },
 ];
 
+const apiBaseUrl = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080").replace(/\/$/, "");
+
 function formatDate(value: string) {
   return new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "UTC" }).format(new Date(value));
 }
@@ -59,7 +61,7 @@ async function fetchJSON(url: string, init?: RequestInit, timeoutMs = 4_000) {
 function friendlyAIError(error: unknown) {
   const message = error instanceof Error ? error.message : "";
   if (message === "Failed to fetch" || message.includes("NetworkError") || message.includes("aborted")) {
-    return "Не удаётся связаться с Go API. Проверьте, что сервер запущен на http://localhost:8080, и попробуйте ещё раз.";
+    return `Не удаётся связаться с Go API. Проверьте, что сервер запущен на ${apiBaseUrl}, и попробуйте ещё раз.`;
   }
   if (message.includes("OPENROUTER_API_KEY")) {
     return "В backend/.env не найден OPENROUTER_API_KEY. Добавьте ключ и перезапустите Go API.";
@@ -93,24 +95,31 @@ export default function Home() {
   const hasMoreNews = visibleCount < filteredNews.length;
 
   useEffect(() => {
-    const load = async () => {
+    let isMounted = true;
+    const load = async (withFallback: boolean) => {
       try {
-        const data = await fetchJSON("http://localhost:8080/api/news");
+        const data = await fetchJSON(`${apiBaseUrl}/api/news`);
         if (!Array.isArray(data.news)) throw new Error("API returned an invalid news payload");
-        setNews(data.news);
+        if (isMounted) setNews(data.news);
       } catch {
+        if (!withFallback) return;
         try {
           const data = await fetchJSON("/news.json");
           if (!Array.isArray(data)) throw new Error("Snapshot returned an invalid payload");
-          setNews(data);
+          if (isMounted) setNews(data);
         } catch {
-          setNotice("Не удалось загрузить ленту. Перезагрузите страницу или запустите Go API.");
+          if (isMounted) setNotice("Не удалось загрузить ленту. Перезагрузите страницу или запустите Go API.");
         }
       } finally {
-        setIsLoading(false);
+        if (withFallback && isMounted) setIsLoading(false);
       }
     };
-    void load();
+    void load(true);
+    const poller = window.setInterval(() => void load(false), 60_000);
+    return () => {
+      isMounted = false;
+      window.clearInterval(poller);
+    };
   }, []);
 
   useEffect(() => {
@@ -145,7 +154,7 @@ export default function Home() {
     setNotice(null);
     setRewriteError(null);
     try {
-      const result: Rewrite = await fetchJSON(`http://localhost:8080/api/news/${selected.id}/rewrite`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mood, force }) }, 40_000);
+      const result: Rewrite = await fetchJSON(`${apiBaseUrl}/api/news/${selected.id}/rewrite`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mood, force }) }, 40_000);
       setRewrite(result);
       const updated = news.map((story) => story.id === selected.id ? { ...story, rewrites: { ...story.rewrites, [mood]: result } } : story);
       setNews(updated);
@@ -160,13 +169,13 @@ export default function Home() {
 
   return (
     <main style={{ "--mood": currentMood.accent } as React.CSSProperties}>
-      <section className="hero-shell">
+      <section className="hero-shell" id="top">
         <nav className="topbar" aria-label="Основная навигация">
           <a className="brand" href="#top" aria-label="Mood News Grid — на главную"><span className="brand-mark">M</span> MOOD / NEWS</a>
-          <span className="live-pill"><span className="live-dot" /> RSS · LIVE DATA</span>
+          <span className="live-pill"><span className="live-dot" /> RSS · AUTO UPDATE</span>
         </nav>
 
-        <div className="hero-grid" id="top">
+        <div className="hero-grid">
           <div className="hero-copy">
             <p className="eyebrow">ЭКСПЕРИМЕНТ С ТОНАЛЬНОСТЬЮ / 01</p>
             <h1>Новости не<br /><em>меняются.</em><br />Меняется <span>перспектива.</span></h1>

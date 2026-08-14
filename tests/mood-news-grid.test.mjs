@@ -34,12 +34,18 @@ test("interface exposes every required mood and source comparison", async () => 
   assert.match(page, /ПОКАЗАТЬ ЕЩЁ/);
   assert.match(page, /СГЕНЕРИРОВАТЬ AI-ВЕРСИЮ/);
   assert.match(page, /friendlyAIError/);
+  assert.match(page, /NEXT_PUBLIC_API_URL/);
+  assert.match(page, /setInterval\(\(\) => void load\(false\), 60_000\)/);
+  assert.match(page, /<section className="hero-shell" id="top">/);
+  assert.doesNotMatch(page, /className="hero-grid" id="top"/);
 });
 
 test("backend contains RSS persistence, cache and a non-silent fact guard", async () => {
   const server = await readFile(new URL("backend/cmd/server/main.go", root), "utf8");
 
   assert.match(server, /tass\.ru\/rss\/v2\.xml/);
+  assert.match(server, /refreshOnInterval/);
+  assert.match(server, /MOOD_NEWS_REFRESH_INTERVAL/);
   assert.match(server, /data\/news\.json/);
   assert.match(server, /Rewrites/);
   assert.match(server, /verifyFacts/);

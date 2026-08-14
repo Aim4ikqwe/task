@@ -21,8 +21,9 @@ import (
 )
 
 const (
-	defaultAddress = ":8080"
-	maxNews        = 100
+	defaultAddress         = ":8080"
+	defaultRefreshInterval = 15 * time.Minute
+	maxNews                = 100
 )
 
 type News struct {
@@ -102,6 +103,10 @@ func main() {
 		return
 	}
 
+	refreshInterval := envDuration("MOOD_NEWS_REFRESH_INTERVAL", defaultRefreshInterval)
+	refreshNews(store, "startup")
+	go refreshOnInterval(store, refreshInterval)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "count": len(store.list())})
@@ -135,7 +140,7 @@ func main() {
 	})
 
 	address := env("MOOD_NEWS_ADDR", defaultAddress)
-	log.Printf("Mood News API is listening on %s", address)
+	log.Printf("Mood News API is listening on %s; RSS refresh interval: %s", address, refreshInterval)
 	if err := http.ListenAndServe(address, withCORS(mux)); err != nil {
 		log.Fatal(err)
 	}
@@ -227,10 +232,39 @@ func (s *Store) refresh(ctx context.Context) error {
 	}
 	sort.SliceStable(imported, func(i, j int) bool { return imported[i].PublishedAt > imported[j].PublishedAt })
 	s.mu.Lock()
+	previousRewrites := make(map[string]map[string]Rewrite, len(s.news))
+	for _, existing := range s.news {
+		if len(existing.Rewrites) > 0 {
+			previousRewrites[existing.ID] = existing.Rewrites
+		}
+	}
+	for index := range imported {
+		if rewrites, ok := previousRewrites[imported[index].ID]; ok {
+			imported[index].Rewrites = rewrites
+		}
+	}
 	s.news = imported
 	err := s.save()
 	s.mu.Unlock()
 	return err
+}
+
+func refreshNews(store *Store, reason string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := store.refresh(ctx); err != nil {
+		log.Printf("RSS refresh (%s) skipped: %v", reason, err)
+		return
+	}
+	log.Printf("RSS refresh (%s) completed: %d news records", reason, len(store.list()))
+}
+
+func refreshOnInterval(store *Store, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for range ticker.C {
+		refreshNews(store, "scheduled")
+	}
 }
 
 func (s *Store) rewrite(ctx context.Context, id, mood string, force bool) (Rewrite, error) {
@@ -285,7 +319,12 @@ func rewriteWithProvider(ctx context.Context, news News, mood string) (string, s
 	sourceText := fmt.Sprintf("%s. %s", news.Title, news.Original)
 	protectedFacts := extractFacts(news.Title + " " + news.Original)
 	prompt := fmt.Sprintf(`Ты редактируешь тон короткой новости на русском языке. Перепиши текст так, чтобы он звучал в настроении «%s», но не меняй и не опускай ни один факт. Обязательно дословно включи защищённые фрагменты: %s. Не делай предположений, не добавляй причин, последствий, оценок или новых действий. Не добавляй комментарий о своей работе. Верни только 1–3 предложения на русском.\nИСХОДНАЯ НОВОСТЬ: %s`, mood, strings.Join(protectedFacts, "; "), sourceText)
-	models := uniqueModels(env("OPENROUTER_MODEL", "openrouter/free"), "openrouter/free", "nvidia/nemotron-3.5-lightning:free", "openai/gpt-oss-20b:free")
+	// `openrouter/free` is a router, not a model: it can select a reasoning
+	// model that spends the whole response budget on hidden reasoning and sends
+	// no visible text.  Start with the model that returns an actual completion
+	// for this short editorial task, then keep the router and a second model as
+	// fallbacks.  A configured model still always gets the first attempt.
+	models := uniqueModels(env("OPENROUTER_MODEL", "nvidia/nemotron-3.5-lightning:free"), "nvidia/nemotron-3.5-lightning:free", "openrouter/free", "openai/gpt-oss-20b:free")
 	var lastErr error
 	for _, model := range models {
 		text, err := completeWithOpenRouter(ctx, key, model, prompt)
@@ -470,6 +509,19 @@ func env(name, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func envDuration(name string, fallback time.Duration) time.Duration {
+	value := strings.TrimSpace(os.Getenv(name))
+	if value == "" {
+		return fallback
+	}
+	duration, err := time.ParseDuration(value)
+	if err != nil || duration <= 0 {
+		log.Printf("invalid %s=%q; using %s", name, value, fallback)
+		return fallback
+	}
+	return duration
 }
 
 // loadDotEnv reads a small, dependency-free .env file for local development.
